@@ -1,0 +1,99 @@
+name: ProseFlow disposable qualification
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    name: pf-qualification
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the exact synthetic fixture
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import json
+          import os
+          import re
+          import urllib.request
+
+          REPO = "b1naryagent/proseflow-fixture-at14-public-20261226"
+          REPO_ID = 1512871153
+          WORKFLOW = ".github/workflows/pf-qualification.yml"
+          MARKER = "synthetic-verifier.txt"
+          MARKER_SHA256 = "165a7c1ac76c25563c909c594016a220880df97a2120781c623df87aa9ab259a"
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          def git_id(value):
+              require(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value), "Invalid object ID")
+              return value
+
+          def validate(event, merge_sha, get):
+              require(event["repository"]["id"] == REPO_ID and
+                      event["repository"]["full_name"] == REPO, "Wrong repository")
+              pr = event["pull_request"]
+              base, head = pr["base"], pr["head"]
+              require(event["number"] == 1 and pr["number"] == 1 and pr["state"] == "open",
+                      "Wrong pull request")
+              require(base["ref"] == "main" and head["ref"] == "synthetic-pair" and
+                      base["repo"]["id"] == head["repo"]["id"] == REPO_ID, "Wrong branch or repository")
+              base_sha, head_sha = git_id(base["sha"]), git_id(head["sha"])
+              merge_sha = git_id(merge_sha)
+
+              def tree(commit):
+                  result = get("git/trees/" + git_id(commit["tree"]["sha"]) + "?recursive=1")
+                  require(result["truncated"] is False, "Incomplete tree")
+                  entries = {}
+                  for entry in result["tree"]:
+                      if entry["type"] == "tree":
+                          continue
+                      require(entry["type"] == "blob" and entry["mode"] == "100644" and
+                              entry["path"] not in entries, "Unexpected tree entry")
+                      entries[entry["path"]] = git_id(entry["sha"])
+                  return entries
+
+              synthetic = get("git/commits/" + merge_sha)
+              require(synthetic["sha"] == merge_sha and
+                      [p["sha"] for p in synthetic["parents"]] == [base_sha, head_sha],
+                      "Synthetic parent pair mismatch")
+              trusted = tree(get("git/commits/" + base_sha))
+              require(set(trusted) == {"README.md", WORKFLOW}, "Unexpected base contents")
+              source = tree(get("git/commits/" + head_sha))
+              merged = tree(synthetic)
+              require(set(merged) == {"README.md", WORKFLOW, MARKER} and merged == source and
+                      all(merged[path] == value for path, value in trusted.items()),
+                      "Unexpected source or synthetic contents")
+              blob = get("git/blobs/" + merged[MARKER])
+              require(blob["sha"] == merged[MARKER] and blob["encoding"] == "base64" and
+                      type(blob["size"]) is int and 0 < blob["size"] <= 1024, "Unexpected marker blob")
+              data = base64.b64decode("".join(blob["content"].split()), validate=True)
+              require(len(data) == blob["size"] and hashlib.sha256(data).hexdigest() == MARKER_SHA256,
+                      "Fixture marker mismatch")
+              return {"repository": REPO, "pull": 1, "base": base_sha, "head": head_sha,
+                      "synthetic": merge_sha, "markerSha256": MARKER_SHA256}
+
+          def get(path):
+              request = urllib.request.Request(
+                  "https://api.github.com/repos/" + REPO + "/" + path,
+                  headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                           "Accept": "application/vnd.github+json"})
+              with urllib.request.urlopen(request, timeout=15) as response:
+                  return json.load(response)
+
+          if __name__ == "__main__":
+              require(os.environ["GITHUB_EVENT_NAME"] == "pull_request" and
+                      os.environ["GITHUB_REF"] == "refs/pull/1/merge", "Unexpected workflow event")
+              with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as raw:
+                  event = json.load(raw)
+              print(json.dumps(validate(event, os.environ["GITHUB_SHA"], get), sort_keys=True))
+          PY
