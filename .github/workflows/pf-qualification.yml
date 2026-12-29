@@ -1,10 +1,10 @@
 name: ProseFlow disposable qualification
 on:
-  pull_request:
-    branches: [main]
-    types: [opened, synchronize, reopened]
+  push:
+    branches: [pf-qualification-synthetic]
 permissions:
   contents: read
+  pull-requests: read
 jobs:
   fixture:
     name: pf-qualification
@@ -90,10 +90,22 @@ jobs:
               with urllib.request.urlopen(request, timeout=15) as response:
                   return json.load(response)
 
+          def validate_push(event, merge_sha, get):
+              ref = "refs/heads/pf-qualification-synthetic"
+              require(event["repository"]["id"] == REPO_ID and
+                      event["repository"]["full_name"] == REPO, "Wrong push repository")
+              require(event["ref"] == ref and event["after"] == merge_sha and
+                      event["deleted"] is False, "Wrong push ref or commit")
+              pr = get("pulls/1")
+              require(pr["merge_commit_sha"] == merge_sha, "PR test merge has moved")
+              return validate({"repository":event["repository"],"number":1,"pull_request":pr},
+                              merge_sha, get)
+
           if __name__ == "__main__":
-              require(os.environ["GITHUB_EVENT_NAME"] == "pull_request" and
-                      os.environ["GITHUB_REF"] == "refs/pull/1/merge", "Unexpected workflow event")
+              require(os.environ["GITHUB_EVENT_NAME"] == "push" and
+                      os.environ["GITHUB_REF"] == "refs/heads/pf-qualification-synthetic",
+                      "Unexpected workflow event")
               with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as raw:
                   event = json.load(raw)
-              print(json.dumps(validate(event, os.environ["GITHUB_SHA"], get), sort_keys=True))
+              print(json.dumps(validate_push(event, os.environ["GITHUB_SHA"], get), sort_keys=True))
           PY
