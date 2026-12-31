@@ -28,7 +28,14 @@ jobs:
            $p.number == $n and $p.state == "open" and ($p.draft|not) and
            $p.base.repo.id == 1512871153 and $p.head.repo.id == 1512871153 and
            (($p.base.ref == "pf-cap144-positive" and $p.head.ref == "pf-cap144-source-positive") or
-            ($p.base.ref == "pf-cap144-negative" and $p.head.ref == "pf-cap144-source-negative")) and
+            ($p.base.ref == "pf-cap144-negative" and $p.head.ref == "pf-cap144-source-negative") or
+            ($p.base.ref == "pf-cap144-installed-v1-target" and $p.head.ref == "pf-cap144-installed-v1-source")) and
            $p.merge_commit_sha == $sha and $m.sha == $sha and
            ($m.parents|map(.sha)) == [$p.base.sha,$p.head.sha]
           ' "$RUNNER_TEMP/pr.json" "$RUNNER_TEMP/merge.json"
+
+          if test "$(jq -r .base.ref "$RUNNER_TEMP/pr.json")" = pf-cap144-installed-v1-target; then
+            gh api "repos/$repo/contents/proseflow-installed-fixture.txt?ref=$GITHUB_SHA" --jq .content               | base64 -d > "$RUNNER_TEMP/installed-fixture.txt"
+            printf '%s\n' 'ProseFlow protected delivery qualification fixture.' > "$RUNNER_TEMP/expected.txt"
+            cmp "$RUNNER_TEMP/expected.txt" "$RUNNER_TEMP/installed-fixture.txt"
+          fi
